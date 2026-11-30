@@ -9,7 +9,7 @@ from phono3py import Phono3py
 
 
 @pytest.mark.parametrize(
-    "is_full_pp,is_compact_fc", itertools.product([False, True], [False, True])
+    "is_full_pp,is_compact_fc", list(itertools.product([False, True], [False, True]))
 )
 def test_kappa_RTA_si(
     si_pbesol: Phono3py, si_pbesol_compact_fc: Phono3py, is_full_pp: bool, is_compact_fc

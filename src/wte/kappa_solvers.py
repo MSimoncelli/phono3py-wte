@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -20,6 +20,9 @@ from phono3py.conductivity.utils import (
     log_kappa_row,
     log_sigma_header,
 )
+
+if TYPE_CHECKING:
+    from wte.velocity_solvers import VelocityOperatorSolver
 
 # Threshold in THz below which two modes are considered degenerate and treated
 # as a population (diagonal) term instead of a coherence (off-diagonal) term.
@@ -58,6 +61,9 @@ class WignerRTAKappaSolver:
         Shared computation metadata (grid, phonon, symmetry, configuration).
     volume : float
         Primitive-cell volume in Angstrom^3.
+    velocity_solver : VelocityOperatorSolver
+        Velocity solver of the same calculation, whose ``velocity_operators``
+        go to the kappa HDF5 output.
     log_level : int
         Verbosity level.
 
@@ -68,9 +74,11 @@ class WignerRTAKappaSolver:
         kappa_settings: KappaSettings,
         frequencies: NDArray[np.double],
         volume: float,
+        velocity_solver: VelocityOperatorSolver,
         log_level: int = 0,
     ) -> None:
         """Init method."""
+        self._velocity_solver = velocity_solver
         self._kappa_settings = kappa_settings
         self._frequencies = frequencies
         self._conversion_factor_WTE = _get_conversion_factor_WTE(volume)
@@ -136,11 +144,7 @@ class WignerRTAKappaSolver:
     def finalize(self, aggregates: GridPointAggregates) -> None:
         """Compute mode kappa (P + C) and kappa from aggregated data."""
         assert aggregates.vm_by_vm is not None
-
-        # Store velocity operator from aggregates.extra.
-        vel_op = aggregates.extra.get("velocity_operator")
-        if vel_op is not None:
-            self._velocity_operator = vel_op
+        self._velocity_operator = self._velocity_solver.velocity_operators
 
         num_sigma, num_temp, num_gp, num_band = aggregates.gamma.shape
         self._kappa_P = np.zeros((num_sigma, num_temp, 6), dtype="double", order="C")
@@ -349,6 +353,9 @@ class WignerLBTEKappaSolver:
         Shared computation metadata (grid, phonon, symmetry, configuration).
     volume : float
         Primitive-cell volume in Angstrom^3.
+    velocity_solver : VelocityOperatorSolver
+        Velocity solver of the same calculation, whose ``velocity_operators``
+        go to the kappa HDF5 output.
     is_reducible_collision_matrix : bool, optional
         When True the C-term is not computed (not implemented).  Default False.
     log_level : int, optional
@@ -362,10 +369,12 @@ class WignerLBTEKappaSolver:
         kappa_settings: KappaSettings,
         frequencies: NDArray[np.double],
         volume: float,
+        velocity_solver: VelocityOperatorSolver,
         is_reducible_collision_matrix: bool = False,
         log_level: int = 0,
     ) -> None:
         """Init method."""
+        self._velocity_solver = velocity_solver
         self._solver = solver
         self._kappa_settings = kappa_settings
         self._frequencies = frequencies
@@ -373,7 +382,7 @@ class WignerLBTEKappaSolver:
         self._is_reducible = is_reducible_collision_matrix
         self._log_level = log_level
 
-        # Per-grid-point storage (set in finalize() from aggregates.extra).
+        # Per-grid-point storage (set in finalize() from the velocity solver).
         self._velocity_operator: NDArray[np.cdouble] | None = None
 
         # C-term output arrays.
@@ -420,10 +429,7 @@ class WignerLBTEKappaSolver:
         table printed at the end of this method) when log_level > 0.
 
         """
-        # Store velocity operator from aggregates.extra.
-        vel_op = aggregates.extra.get("velocity_operator")
-        if vel_op is not None:
-            self._velocity_operator = vel_op
+        self._velocity_operator = self._velocity_solver.velocity_operators
 
         if self._is_reducible:
             print(

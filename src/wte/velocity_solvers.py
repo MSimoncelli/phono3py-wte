@@ -5,34 +5,35 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 from phonopy.phonon.degeneracy import degenerate_sets
-
-from phono3py.conductivity.grid_point_data import VelocityResult
-from phono3py.conductivity.utils import VOIGT_INDEX_PAIRS, get_kappa_star_operations
-from phono3py.phonon.grid import (
+from phonopy.phonon.grid import (
     get_grid_points_by_rotations,
     get_qpoints_from_bz_grid_points,
 )
+
+from phono3py.conductivity.grid_point_data import VelocityResult
+from phono3py.conductivity.utils import VOIGT_INDEX_PAIRS, get_kappa_star_operations
 from phono3py.phonon3.interaction import Interaction
 
 from wte.velocity_operator import VelocityOperator
 
 
 class VelocityOperatorSolver:
-    """Compute velocity operator and its symmetrised outer product at a grid point.
+    """Compute velocity operator and its symmetrised outer product at grid points.
 
     This solver implements the ``VelocitySolver`` protocol for the Wigner
     transport equation.  It wraps phonopy's ``VelocityOperator`` and computes
     the k-star-averaged outer product of the velocity operator matrix.
 
-    The returned ``VelocityResult`` contains:
-    - ``group_velocities`` (num_band0, 3): diagonal (standard) group velocities,
-      with degenerate-subspace diagonalisation applied.
-    - ``gv_by_gv`` (num_band0, 6): real diagonal of the outer product (standard
-      BTE-compatible).
-    - ``vm_by_vm`` (num_band0, num_band, 6): complex k-star-averaged outer
+    The returned ``VelocityResult`` contains, with the grid point as first axis:
+    - ``group_velocities`` (num_gp, num_band0, 3): diagonal (standard) group
+      velocities, with degenerate-subspace diagonalisation applied.
+    - ``vm_by_vm`` (num_gp, num_band0, num_band, 6): complex k-star-averaged outer
       product  V(s,s') x V*(s,s') packed into 6 Voigt components (xx, yy, zz,
       yz, xz, xy).
-    - ``extra["velocity_operator"]``: raw velocity operator matrix.
+
+    After ``compute``, ``velocity_operators`` (num_gp, num_band, num_band, 3)
+    complex holds the raw velocity operator at each grid point (for the kappa
+    HDF5 output written by the kappa solvers).
 
     Notes
     -----
@@ -77,23 +78,26 @@ class VelocityOperatorSolver:
             symmetry=pp.primitive_symmetry,
             frequency_factor_to_THz=pp.frequency_factor_to_THz,
         )
+        self.velocity_operators: NDArray[np.cdouble] | None = None
 
-    def compute(self, grid_point: int) -> VelocityResult:
-        """Compute velocity operator quantities at a grid point.
+    def compute(self, grid_points: NDArray[np.int64]) -> VelocityResult:
+        """Compute velocity operator quantities at all grid points at once."""
+        num_gp, num_band0 = len(grid_points), len(self._pp.band_indices)
+        num_band = len(self._pp.primitive) * 3
+        gv = np.zeros((num_gp, num_band0, 3), dtype="double")
+        vm_by_vm = np.zeros((num_gp, num_band0, num_band, 6), dtype="cdouble")
+        vel_ops = np.zeros((num_gp, num_band, num_band, 3), dtype="cdouble")
+        for i_gp, grid_point in enumerate(grid_points):
+            gv[i_gp], vm_by_vm[i_gp], vel_ops[i_gp] = self._compute_at(int(grid_point))
+        self.velocity_operators = vel_ops
+        return VelocityResult(group_velocities=gv, vm_by_vm=vm_by_vm)
 
-        Parameters
-        ----------
-        grid_point : int
-            BZ grid point index.
-
-        Returns
-        -------
-        VelocityResult
-            ``group_velocities`` (num_band0, 3), ``gv_by_gv``
-            (num_band0, 6) real, and ``vm_by_vm``
-            (num_band0, num_band, 6) complex are set.
-            ``extra["velocity_operator"]`` contains the raw operator for HDF5.
-
+    def _compute_at(
+        self, grid_point: int
+    ) -> tuple[NDArray[np.double], NDArray[np.cdouble], NDArray[np.cdouble]]:
+        """Return group velocities (num_band0, 3), the velocity-operator outer
+        product (num_band0, num_band, 6) and the velocity operator
+        (num_band, num_band, 3) at a grid point.
         """
         q_point = get_qpoints_from_bz_grid_points(grid_point, self._pp.bz_grid)
         self._velocity_obj.run([q_point])
@@ -106,10 +110,7 @@ class VelocityOperatorSolver:
 
         gv = self._get_group_velocities(grid_point, gv_op_full)
         vm_by_vm = self._get_gv_by_gv_operator(grid_point, gv_op)
-        return VelocityResult(
-            group_velocities=gv,
-            vm_by_vm=vm_by_vm,
-        )
+        return gv, vm_by_vm, gv_op_full
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -129,9 +130,10 @@ class VelocityOperatorSolver:
 
         """
         nat3 = gv_op_full.shape[0]
-        # Diagonal of operator gives standard group velocities
-        gv = np.einsum("iij->ij", gv_op_full).real  # (nat3, 3)
-        frequencies = self._pp.get_phonons()[0][grid_point]
+        # Diagonal of operator gives standard group velocities; einsum and .real
+        # return views, so copy to keep the operator itself unchanged
+        gv = np.einsum("iij->ij", gv_op_full).real.copy()  # (nat3, 3)
+        frequencies = self._pp.phonons.frequencies[grid_point]
         deg_sets = degenerate_sets(frequencies)
         pos = 0
         for deg in deg_sets:

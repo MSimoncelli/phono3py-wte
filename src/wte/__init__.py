@@ -11,38 +11,53 @@ counterpart) becomes available without any explicit import.
 
 from __future__ import annotations
 
+import weakref
+
 from phono3py.conductivity.build_components import VariantContext
+from phono3py.phonon3.interaction import Interaction
 
 from wte.kappa_solvers import WignerLBTEKappaSolver, WignerRTAKappaSolver
 from wte.velocity_solvers import VelocityOperatorSolver
 
 
+# phono3py builds a calculation's velocity solver, then its kappa solver, from one
+# VariantContext; keyed by its Interaction, the kappa solver finds the velocity
+# solver whose velocity operators it writes to the kappa HDF5 output
+_velocity_solvers: weakref.WeakKeyDictionary[Interaction, VelocityOperatorSolver] = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def _make_velocity_solver(ctx: VariantContext) -> VelocityOperatorSolver:
-    return VelocityOperatorSolver(
+    solver = VelocityOperatorSolver(
         ctx.interaction,
         is_kappa_star=ctx.kappa_settings.is_kappa_star,
         gv_delta_q=ctx.kappa_settings.gv_delta_q,
         log_level=ctx.log_level,
     )
+    _velocity_solvers[ctx.interaction] = solver
+    return solver
 
 
 def _make_rta_kappa_solver(ctx: VariantContext) -> WignerRTAKappaSolver:
-    frequencies, _, _ = ctx.interaction.get_phonons()
+    frequencies = ctx.interaction.phonons.frequencies
     return WignerRTAKappaSolver(
         kappa_settings=ctx.kappa_settings,
         frequencies=frequencies,
         volume=ctx.interaction.primitive.volume,
+        velocity_solver=_velocity_solvers[ctx.interaction],
         log_level=ctx.log_level,
     )
 
 
 def _make_lbte_kappa_solver(ctx: VariantContext) -> WignerLBTEKappaSolver:
-    frequencies, _, _ = ctx.interaction.get_phonons()
+    frequencies = ctx.interaction.phonons.frequencies
     return WignerLBTEKappaSolver(
         solver=ctx.collision_matrix_kernel,
         kappa_settings=ctx.kappa_settings,
         frequencies=frequencies,
         volume=ctx.interaction.primitive.volume,
+        velocity_solver=_velocity_solvers[ctx.interaction],
         is_reducible_collision_matrix=(
             ctx.kappa_settings.is_reducible_collision_matrix
         ),
