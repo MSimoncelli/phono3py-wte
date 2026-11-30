@@ -77,6 +77,14 @@ def test_phono3py_load_generates_wigner_kappa_hdf5_contents():
                 assert np.all(np.isfinite(f["mode_kappa"][:]))
                 assert np.all(np.isfinite(f["mode_kappa_P_RTA"][:]))
                 assert np.all(np.isfinite(f["mode_kappa_C"][:]))
+                # velocity_operator: (num_gp, num_band, num_band, 3), Hermitian per
+                # direction (atol ~1e4 x eps x max|V| for Si)
+                vel_op = f["velocity_operator"][:]
+                assert vel_op.shape == (f["mode_kappa"].shape[1], 6, 6, 3)
+                assert np.all(np.isfinite(vel_op))
+                np.testing.assert_allclose(
+                    vel_op, np.conj(np.swapaxes(vel_op, 1, 2)), rtol=0, atol=1e-10
+                )
 
             for created_filename in (
                 "phono3py.yaml",

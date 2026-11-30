@@ -27,7 +27,8 @@ classifiers = [
 dependencies = [
     "numpy",
     "phonopy",
-    "phono3py",
+    # batched VelocitySolver.compute(grid_points); grid helpers in phonopy.phonon.grid
+    "phono3py>=4.11",
 ]
 
 [project.optional-dependencies]

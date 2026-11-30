@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from phono3py.conductivity.build_components import KappaSettings
 from phono3py.conductivity.grid_point_data import GridPointAggregates
@@ -36,8 +38,6 @@ def _make_aggregates(
     nat3: int = 6,
     num_sigma: int = 1,
     num_temp: int = 1,
-    *,
-    with_velocity_operator: bool = True,
 ) -> GridPointAggregates:
     """Create a GridPointAggregates with minimal valid data.
 
@@ -51,60 +51,36 @@ def _make_aggregates(
         Number of broadening widths.
     num_temp : int
         Number of temperatures.
-    with_velocity_operator : bool
-        If True, include a random velocity_operator in extra.
 
     """
-    extra: dict = {}
-    if with_velocity_operator:
-        extra["velocity_operator"] = (
-            np.random.default_rng(42)
-            .random((num_gp, nat3, nat3, 3))
-            .astype("complex128")
-        )
     return GridPointAggregates(
         group_velocities=np.zeros((num_gp, nat3, 3), dtype="double"),
         mode_heat_capacities=np.ones((num_temp, num_gp, nat3), dtype="double"),
         gv_by_gv=np.zeros((num_gp, nat3, 6), dtype="double"),
         gamma=np.ones((num_sigma, num_temp, num_gp, nat3), dtype="double") * 0.1,
         vm_by_vm=np.zeros((num_gp, nat3, nat3, 6), dtype="complex128"),
-        extra=extra,
     )
 
 
-def test_get_extra_grid_point_output_stores_velocity_operator():
-    """Velocity operator is stored per grid point and returned."""
-    num_gp = 2
-    ctx = _make_dummy_context(num_gp=num_gp)
+@pytest.mark.parametrize("computed", [True, False])
+def test_get_extra_grid_point_output_velocity_operator(computed: bool):
+    """The velocity solver's velocity operators go to the grid-point output (None
+    before it ran).
+    """
+    num_gp, nat3 = 2, 6
+    velocity_operators = (
+        np.random.default_rng(42).random((num_gp, nat3, nat3, 3)).astype("complex128")
+        if computed
+        else None
+    )
     acc = WignerRTAKappaSolver(
-        kappa_settings=ctx,
-        frequencies=np.ones((1, 6), dtype="double"),
+        kappa_settings=_make_dummy_context(num_gp=num_gp),
+        frequencies=np.ones((1, nat3), dtype="double"),
         volume=1.0,
+        velocity_solver=SimpleNamespace(velocity_operators=velocity_operators),
     )
-
-    aggregates = _make_aggregates(num_gp=num_gp, with_velocity_operator=True)
-    acc.finalize(aggregates)
+    acc.finalize(_make_aggregates(num_gp=num_gp, nat3=nat3))
 
     extra = acc.get_extra_grid_point_output()
-    assert extra is not None
-    np.testing.assert_array_equal(
-        extra["velocity_operator"],
-        aggregates.extra["velocity_operator"],
-    )
-
-
-def test_get_extra_grid_point_output_none_without_velocity_operator():
-    """Velocity operator is None when not provided in aggregates.extra."""
-    ctx = _make_dummy_context()
-    acc = WignerRTAKappaSolver(
-        kappa_settings=ctx,
-        frequencies=np.ones((1, 6), dtype="double"),
-        volume=1.0,
-    )
-
-    aggregates = _make_aggregates(with_velocity_operator=False)
-    acc.finalize(aggregates)
-
-    extra = acc.get_extra_grid_point_output()
-    assert extra is not None
-    assert extra["velocity_operator"] is None
+    assert extra["velocity_operator"] is velocity_operators
+    assert acc.get_extra_kappa_output()["velocity_operator"] is velocity_operators
